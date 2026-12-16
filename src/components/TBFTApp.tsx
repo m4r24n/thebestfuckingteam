@@ -2,6 +2,7 @@
 /* eslint-disable react-hooks/set-state-in-effect */
 
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import JobsPage from "@/components/JobsPage";
 import type { User } from "@supabase/supabase-js";
 import {
   addDays,
@@ -36,7 +37,7 @@ import type {
 
 const DEFAULT_TIMEZONE = "Europe/Berlin";
 
-type Section = "today" | "projects" | "calendar" | "activity" | "archive" | "settings";
+type Section = "jobs" | "today" | "projects" | "calendar" | "activity" | "archive" | "settings";
 type TaskVisualState = "pending" | "completed" | "overdue" | "carried" | "future";
 type SyncState = "loading" | "saving" | "saved" | "offline" | "error";
 
@@ -136,6 +137,46 @@ export default function TBFTApp() {
   const [databaseNotReady, setDatabaseNotReady] = useState(false);
   const [data, setData] = useState<AppData | null>(null);
   const [section, setSection] = useState<Section>("today");
+  const [jobBadge, setJobBadge] = useState<{ ownerId: string; count: number } | null>(null);
+  const jobBadgeRequest = useRef(0);
+  const jobOwnerId = authUser?.id;
+
+  const refreshJobBadge = useCallback(async () => {
+    if (!supabase || !jobOwnerId) return;
+    const request = ++jobBadgeRequest.current;
+    try {
+      const { count, error } = await supabase.from("job_tracker_entries")
+        .select("id", { count: "exact", head: true })
+        .eq("user_id", jobOwnerId).eq("status", "new");
+      if (!error && count !== null && request === jobBadgeRequest.current) {
+        setJobBadge({ ownerId: jobOwnerId, count });
+      }
+    } catch { /* Leave the last confirmed count visible during a network failure. */ }
+  }, [supabase, jobOwnerId]);
+
+  useEffect(() => {
+    const invalidate = () => { jobBadgeRequest.current++; };
+    void refreshJobBadge();
+    const refresh = () => { if (!document.hidden) void refreshJobBadge(); };
+    window.addEventListener("online", refresh);
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      invalidate();
+      window.removeEventListener("online", refresh);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [refreshJobBadge]);
+
+  const onJobCountChange = useCallback((delta: number) => {
+    if (!jobOwnerId) return;
+    setJobBadge(current => current?.ownerId === jobOwnerId
+      ? { ownerId: jobOwnerId, count: Math.max(0, current.count + delta) }
+      : current);
+    void refreshJobBadge();
+  }, [jobOwnerId, refreshJobBadge]);
+
   const [now, setNow] = useState(new Date());
   const [selectedDate, setSelectedDate] = useState("");
   const [taskModal, setTaskModal] = useState<{ task?: Task; ownerId: string; date: string; projectId?: string; projectNodeId?: string } | null>(null);
@@ -641,6 +682,7 @@ export default function TBFTApp() {
     { id: "today", label: "Current Day", icon: "▤" },
     { id: "projects", label: "Projects", icon: "◇" },
     { id: "calendar", label: "Calendar", icon: "□" },
+    { id: "jobs", label: "Jobs", icon: "▣" },
     { id: "activity", label: "Activity", icon: "↗" },
     { id: "archive", label: "Archive", icon: "⌑" },
     { id: "settings", label: "Settings", icon: "⚙" },
@@ -661,6 +703,7 @@ export default function TBFTApp() {
           {navItems.map((item) => (
             <button
               key={item.id}
+              data-section={item.id}
               className={section === item.id ? "nav-item active" : "nav-item"}
               onClick={() => {
                 setSection(item.id);
@@ -670,6 +713,9 @@ export default function TBFTApp() {
             >
               <span>{item.icon}</span>
               {item.label}
+              {item.id === "jobs" && jobBadge?.ownerId === jobOwnerId && jobBadge && jobBadge.count > 0 && (
+                <span className="jobs-nav-badge" aria-label={`${jobBadge.count} neue Stellen`}>{jobBadge.count}</span>
+              )}
             </button>
           ))}
         </nav>
@@ -762,6 +808,8 @@ export default function TBFTApp() {
               onOpenProject={(projectId) => { setSelectedProjectId(projectId); setSection("projects"); }}
             />
           )}
+
+          {section === "jobs" && authUser && <JobsPage key={authUser.id} client={supabase} ownerId={authUser.id} timezone={data.settings.timezone} onCountChange={onJobCountChange} />}
 
           {section === "activity" && <ActivityPage data={data} />}
 

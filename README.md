@@ -33,6 +33,17 @@ If v0.5 is already working, **no new SQL is required for v0.6**. The existing `d
 
 For a brand-new installation, follow the database step below.
 
+### Jobs board
+
+Before deploying a build that includes Jobs, apply `supabase/jobs-v1.sql` once
+in the project's Supabase SQL Editor (skip it if the migration has already been
+applied). Existing workspaces and tasks are unaffected. Job entries are private
+to the signed-in account and are not shared with workspace partners.
+
+The Jobs menu badge displays the count of open entries only when the count is
+greater than zero. Marking a position as applied moves it to the Applied view
+and records the application date; it does not submit an application.
+
 ### 1. Install the database in Supabase
 
 Open **Supabase → SQL Editor → New query**.
