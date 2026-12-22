@@ -4,10 +4,10 @@ import { useEffect, useState, type FormEvent } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import "@/app/jobs.css";
 
-type Status = "new" | "applied";
+type Status = "new" | "applied" | "not_applied";
 type Fields = { title: string; company: string; location: string; work_model: string; url: string; fit_note: string };
-type Job = { id: string; title: string; company: string; location: string | null; work_model: string | null; url: string | null; fit_note: string | null; status: Status; applied_at: string | null };
-const columns = "id,title,company,location,work_model,url,fit_note,status,applied_at";
+type Job = { id: string; title: string; company: string; location: string | null; work_model: string | null; url: string | null; fit_note: string | null; status: Status; applied_at: string | null; not_applied_reason: string | null };
+const columns = "id,title,company,location,work_model,url,fit_note,status,applied_at,not_applied_reason";
 const emptyFields: Fields = { title: "", company: "", location: "", work_model: "", url: "", fit_note: "" };
 
 function jobLink(value: string) {
@@ -30,6 +30,7 @@ export default function JobsPage({ client, ownerId, timezone, onCountChange }: {
   const [loadError, setLoadError] = useState(false);
   const [error, setError] = useState("");
   const [announcement, setAnnouncement] = useState("");
+  const [reasonEditor, setReasonEditor] = useState<{ jobId: string; reason: string } | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -82,19 +83,20 @@ export default function JobsPage({ client, ownerId, timezone, onCountChange }: {
     }
   }
 
-  async function changeStatus(job: Job) {
+  async function changeStatus(job: Job, status: Status, reason = "") {
     if (pending) return;
     setPending(job.id);
     setError("");
-    const status: Status = job.status === "new" ? "applied" : "new";
     try {
       const { data, error } = await client.from("job_tracker_entries")
-        .update({ status, applied_at: status === "applied" ? new Date().toISOString() : null })
-        .eq("id", job.id).eq("user_id", ownerId).select(columns).single();
+        .update({ status, applied_at: status === "applied" ? new Date().toISOString() : null,
+          not_applied_reason: status === "not_applied" ? reason.trim() || null : null })
+        .eq("id", job.id).eq("user_id", ownerId).eq("status", job.status).select(columns).single();
       if (error) throw error;
       setJobs(previous => previous.map(item => item.id === job.id ? data : item));
-      onCountChange(status === "applied" ? -1 : 1);
-      setAnnouncement(status === "applied" ? "Stelle nach „Beworben“ verschoben." : "Stelle nach „Neue Stellen“ verschoben.");
+      onCountChange(Number(status === "new") - Number(job.status === "new"));
+      setReasonEditor(null);
+      setAnnouncement(status === "applied" ? "Stelle nach „Beworben“ verschoben." : status === "not_applied" ? (job.status === status ? "Begründung gespeichert." : "Stelle nach „Nicht beworben“ verschoben.") : "Stelle nach „Neue Stellen“ verschoben.");
     } catch {
       setError("Der Status konnte nicht geändert werden. Bitte versuche es erneut.");
     } finally {
@@ -103,11 +105,13 @@ export default function JobsPage({ client, ownerId, timezone, onCountChange }: {
   }
 
   const newCount = jobs.filter(job => job.status === "new").length;
-  const appliedCount = jobs.length - newCount;
+  const appliedCount = jobs.filter(job => job.status === "applied").length;
+  const notAppliedCount = jobs.filter(job => job.status === "not_applied").length;
   const visible = jobs.filter(job => job.status === tab);
   if (tab === "applied") visible.sort((a, b) => (b.applied_at ?? "").localeCompare(a.applied_at ?? ""));
   const dateFormat = new Intl.DateTimeFormat("de-DE", { dateStyle: "medium", timeZone: timezone });
   const updateField = (field: keyof Fields, value: string) => setFields(previous => ({ ...previous, [field]: value }));
+  const switchTab = (next: Status) => { setTab(next); setReasonEditor(null); setError(""); };
 
   return (
     <section className="jobs-board" lang="de" aria-labelledby="job-heading">
@@ -135,8 +139,9 @@ export default function JobsPage({ client, ownerId, timezone, onCountChange }: {
         </form>
       )}
       <div className="jobs-filters" role="group" aria-label="Bewerbungsstatus">
-        <button type="button" aria-pressed={tab === "new"} onClick={() => setTab("new")}>Neue Stellen{newCount > 0 ? ` (${newCount})` : ""}</button>
-        <button type="button" aria-pressed={tab === "applied"} onClick={() => setTab("applied")}>Beworben{appliedCount > 0 ? ` (${appliedCount})` : ""}</button>
+        <button type="button" aria-pressed={tab === "new"} onClick={() => switchTab("new")}>Neue Stellen{newCount > 0 ? ` (${newCount})` : ""}</button>
+        <button type="button" aria-pressed={tab === "applied"} onClick={() => switchTab("applied")}>Beworben{appliedCount > 0 ? ` (${appliedCount})` : ""}</button>
+        <button type="button" aria-pressed={tab === "not_applied"} onClick={() => switchTab("not_applied")}>Nicht beworben{notAppliedCount > 0 ? ` (${notAppliedCount})` : ""}</button>
       </div>
       {loading ? <p role="status">Stellen werden geladen …</p> : loadError ? (
         <div className="jobs-empty">
@@ -144,7 +149,7 @@ export default function JobsPage({ client, ownerId, timezone, onCountChange }: {
           <button type="button" className="primary-button compact" onClick={() => { setLoading(true); setLoadError(false); setRetry(current => current + 1); }}>Erneut versuchen</button>
         </div>
       ) : !visible.length ? (
-        <p className="jobs-empty">{tab === "new" ? "Noch keine neuen Stellen gespeichert." : "Noch keine Stelle als beworben markiert."}</p>
+        <p className="jobs-empty">{tab === "new" ? "Noch keine neuen Stellen gespeichert." : tab === "applied" ? "Noch keine Stelle als beworben markiert." : "Noch keine Stelle als nicht beworben markiert."}</p>
       ) : (
         <ul className="jobs-list">
           {visible.map(job => {
@@ -156,13 +161,42 @@ export default function JobsPage({ client, ownerId, timezone, onCountChange }: {
                   <p>{[job.company, job.location, job.work_model].filter(Boolean).join(" · ")}</p>
                   {job.fit_note && <p className="job-note">{job.fit_note}</p>}
                   {job.applied_at && <p>Beworben am {dateFormat.format(new Date(job.applied_at))}</p>}
+                  {job.status === "not_applied" && job.not_applied_reason && <p className="job-note"><strong>Begründung:</strong> {job.not_applied_reason}</p>}
                 </div>
                 <div className="job-actions">
                   {link && <a className="jobs-link" href={link} target="_blank" rel="noopener noreferrer">Anzeige öffnen</a>}
-                  <button type="button" className="primary-button compact" disabled={!!pending} onClick={() => void changeStatus(job)}>
+                  <button type="button" className="primary-button compact" disabled={!!pending} onClick={() => void changeStatus(job, tab === "new" ? "applied" : "new")}>
                     {pending === job.id ? "Speichert …" : tab === "new" ? "Als beworben markieren" : "Zurück zu „Neue Stellen“"}
                   </button>
+                  {tab !== "applied" && (
+                    <button type="button" className="jobs-secondary" disabled={!!pending}
+                      aria-expanded={reasonEditor?.jobId === job.id}
+                      aria-controls={`job-reason-${job.id}`}
+                      onClick={() => { setError(""); setReasonEditor({ jobId: job.id, reason: job.not_applied_reason ?? "" }); }}>
+                      {tab === "new" ? "Nicht beworben" : "Begründung ändern"}
+                    </button>
+                  )}
                 </div>
+                {reasonEditor?.jobId === job.id && (
+                  <form id={`job-reason-${job.id}`} className="job-reason-form" onSubmit={event => {
+                    event.preventDefault();
+                    void changeStatus(job, "not_applied", reasonEditor.reason);
+                  }}>
+                    <div className="jobs-fields">
+                      <label className="jobs-wide">Warum nicht beworben? (optional)
+                        <textarea rows={3} maxLength={1000} placeholder="z. B. Anforderungen, Standort oder Sprache"
+                          value={reasonEditor.reason} disabled={!!pending}
+                          onChange={event => setReasonEditor({ jobId: job.id, reason: event.target.value })} />
+                      </label>
+                    </div>
+                    <div className="job-actions">
+                      <button type="submit" className="primary-button compact" disabled={!!pending}>
+                        {pending === job.id ? "Speichert …" : "Speichern"}
+                      </button>
+                      <button type="button" className="jobs-secondary" disabled={!!pending} onClick={() => setReasonEditor(null)}>Abbrechen</button>
+                    </div>
+                  </form>
+                )}
               </li>
             );
           })}
